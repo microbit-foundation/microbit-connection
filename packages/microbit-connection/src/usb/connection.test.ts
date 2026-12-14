@@ -11,7 +11,18 @@
  */
 import { ConnectionStatus, ConnectionStatusChange } from "../device.js";
 import { applyDeviceFilters, createUSBConnection } from "./connection.js";
-import { beforeAll, beforeEach, expect, vi, describe, it } from "vitest";
+import {
+  beforeAll,
+  beforeEach,
+  expect,
+  vi,
+  describe,
+  it,
+  type Mock,
+} from "vitest";
+import { type SerialData } from "./serial-events.js";
+
+const mockSerials = vi.hoisted(() => [] as Array<Record<string, Mock>>);
 
 vi.mock("./device-wrapper.js", () => ({
   USBDeviceWrapper: class USBDeviceWrapper {
@@ -21,7 +32,11 @@ vi.mock("./device-wrapper.js", () => ({
       startPolling: vi.fn().mockResolvedValue(undefined),
       stopPolling: vi.fn(),
       drain: vi.fn().mockResolvedValue(undefined),
+      write: vi.fn().mockResolvedValue(undefined),
     };
+    constructor() {
+      mockSerials.push(this.serial);
+    }
     reconnect = vi.fn().mockResolvedValue({
       boardSerialInfo: {
         id: { toBoardVersion: () => "V2", toString: () => "9900" },
@@ -242,6 +257,78 @@ describe("Tab visibility and PAUSED state", () => {
 
     await waitForStatus(connection, ConnectionStatus.Connected);
     expect(connection.status).toBe(ConnectionStatus.Connected);
+  });
+});
+
+describe("Serial", () => {
+  beforeAll(() => {
+    vi.stubGlobal("navigator", {
+      usb: {
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        requestDevice: () => ({}),
+      },
+    });
+    vi.stubGlobal("document", {
+      visibilityState: "visible",
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    vi.stubGlobal("window", {
+      document,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+  });
+
+  const connect = async () => {
+    const connection = createUSBConnection();
+    await connection.initialize();
+    await connection.connect();
+    return { connection, serial: mockSerials[mockSerials.length - 1] };
+  };
+
+  const written = (serial: Record<string, Mock>) =>
+    serial.write.mock.calls.map(([chunk]) => Array.from(chunk as Uint8Array));
+
+  it("writes a string UTF-8 encoded", async () => {
+    const { serial, connection } = await connect();
+
+    await connection.serialWrite("aé");
+
+    expect(written(serial)).toEqual([[0x61, 0xc3, 0xa9]]);
+  });
+
+  it("writes a Uint8Array as raw bytes", async () => {
+    const { serial, connection } = await connect();
+
+    await connection.serialWrite(new Uint8Array([0xff, 0x00, 0x80]));
+
+    expect(written(serial)).toEqual([[0xff, 0x00, 0x80]]);
+  });
+
+  it("chunks writes to 62 bytes, counting encoded bytes", async () => {
+    const { serial, connection } = await connect();
+
+    // 40 characters, but 80 bytes once UTF-8 encoded.
+    await connection.serialWrite("é".repeat(40));
+
+    expect(written(serial).map((chunk) => chunk.length)).toEqual([62, 18]);
+  });
+
+  it("dispatches serial data with text and bytes", async () => {
+    const { serial, connection } = await connect();
+    const received: SerialData[] = [];
+    connection.addEventListener("serialdata", (data) => received.push(data));
+    await vi.waitFor(() => expect(serial.startPolling).toHaveBeenCalled());
+
+    const onData = serial.startPolling.mock.calls[0][0] as (
+      data: SerialData,
+    ) => void;
+    const data = { data: "�", bytes: new Uint8Array([0xff]) };
+    onData(data);
+
+    expect(received).toEqual([data]);
   });
 });
 
