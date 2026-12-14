@@ -1061,6 +1061,10 @@ class MicrobitBluetoothConnectionImpl
       profile.ioPin.id,
       profile.led.id,
       profile.magnetometer.id,
+      // Web Bluetooth only grants access to services declared at
+      // requestDevice time, so this must be listed for partial flashing to
+      // be reachable in the browser.
+      profile.partialFlashing.id,
       profile.temperature.id,
       profile.uart.id,
     ];
