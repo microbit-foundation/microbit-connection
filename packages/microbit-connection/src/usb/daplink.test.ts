@@ -257,6 +257,10 @@ describe("dapLinkFlash", () => {
     expect(dap.send).toHaveBeenCalledTimes(5);
     // Progress called for each page + final 1.0
     expect(progress).toHaveBeenCalledWith(1.0);
+    // 1.0 is only reported once FLASH_CLOSE and FLASH_RESET are done.
+    const lastProgress = progress.mock.invocationCallOrder.at(-1)!;
+    const lastSend = vi.mocked(dap.send).mock.invocationCallOrder.at(-1)!;
+    expect(lastProgress).toBeGreaterThan(lastSend);
     // resetState called in finally
     expect(adi.resetState).toHaveBeenCalled();
   });
@@ -301,10 +305,13 @@ describe("dapLinkFlash", () => {
       // Cleanup FLASH_CLOSE in catch
       .mockResolvedValueOnce(makeResponse(DAPLINK_VENDOR_FLASH_CLOSE, 0));
 
-    await expect(dapLinkFlash(adi, buffer)).rejects.toThrow(
+    const progress = vi.fn();
+    await expect(dapLinkFlash(adi, buffer, progress)).rejects.toThrow(
       "Flash close error",
     );
     expect(adi.resetState).toHaveBeenCalled();
+    // A flash that failed to close never reports completion.
+    expect(progress).not.toHaveBeenCalledWith(1.0);
   });
 });
 
