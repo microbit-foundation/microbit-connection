@@ -428,6 +428,7 @@ class MicrobitUSBConnectionImpl
       numPages,
     );
     let wasPartial: boolean = false;
+    let postFlashError: { error: unknown } | undefined;
     try {
       if (partial) {
         wasPartial = await flashing.flashAsync(data, progress);
@@ -445,27 +446,58 @@ class MicrobitUSBConnectionImpl
         this.pauseAfterFlash = false;
         await this.disconnect(false, ConnectionStatus.Paused);
       } else {
-        await this.device.adi.reinit();
-        // Start serial before resetting so we capture startup output.
-        // For full flash FLASH_CLOSE already reset the target, so its
-        // early output accumulates in DAPLink's 512-byte serial ring
-        // buffer until the first read here.
-        if (this.hasSerialEventListeners()) {
-          this.log("Reinstating serial after flash");
-          await this.startSerialInternal();
-        }
-        if (wasPartial) {
-          // Partial flash writes pages via SWD without resetting.
-          // Full flash already resets via FLASH_CLOSE.
-          this.log("Resetting micro:bit to run new program");
-          try {
-            await this.device.cortexM.reset();
-          } catch {
-            // Allow errors on resetting, user can always manually reset if necessary.
-          }
-        }
+        postFlashError = await this.restartAfterFlash(this.device, wasPartial);
       }
     }
+    // Only reached when the flash itself succeeded, so a post-flash failure
+    // never masks the flash error. Report it rather than resolving: the new
+    // program may not be running.
+    if (postFlashError) {
+      throw postFlashError.error;
+    }
+  }
+
+  /**
+   * Reinit SWD, reinstate serial and (after a partial flash) reset the target
+   * so the new program runs.
+   *
+   * The reset is attempted even if the earlier steps fail: a partial flash
+   * leaves the target halted, so skipping it would leave the micro:bit not
+   * running the new program.
+   *
+   * @returns the first error encountered, if any.
+   */
+  private async restartAfterFlash(
+    device: USBDeviceWrapper,
+    wasPartial: boolean,
+  ): Promise<{ error: unknown } | undefined> {
+    let failure: { error: unknown } | undefined;
+    try {
+      await device.adi.reinit();
+      // Start serial before resetting so we capture startup output.
+      // For full flash FLASH_CLOSE already reset the target, so its
+      // early output accumulates in DAPLink's 512-byte serial ring
+      // buffer until the first read here.
+      if (this.hasSerialEventListeners()) {
+        this.log("Reinstating serial after flash");
+        await this.startSerialInternal();
+      }
+    } catch (e) {
+      this.log("Post-flash reinit/serial failed: " + String(e));
+      failure = { error: e };
+    }
+    if (wasPartial) {
+      // Partial flash writes pages via SWD without resetting.
+      // Full flash already resets via FLASH_CLOSE.
+      this.log("Resetting micro:bit to run new program");
+      try {
+        await device.cortexM.reset();
+      } catch (e) {
+        this.log("Post-flash reset failed: " + String(e));
+        failure ??= { error: e };
+      }
+    }
+    return failure;
   }
 
   private async startSerialInternal() {
