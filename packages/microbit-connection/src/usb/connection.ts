@@ -117,11 +117,12 @@ export interface MicrobitUSBConnection extends DeviceConnection {
   /**
    * Write serial data to the device.
    *
-   * @param data The data to write.
+   * @param data The data to write: a string is sent UTF-8 encoded, a
+   * Uint8Array as raw bytes.
    * @returns A promise that resolves when the write is complete.
    * @throws {DeviceError} with code `not-connected` if there is no connection.
    */
-  serialWrite(data: string): Promise<void>;
+  serialWrite(data: string | Uint8Array): Promise<void>;
 
   /**
    * Gets micro:bit deviceId.
@@ -204,8 +205,8 @@ class MicrobitUSBConnectionImpl
 
   private serialStateChangeQueue = new PromiseQueue();
 
-  private serialListener = (data: string) => {
-    this.dispatchEvent("serialdata", { data });
+  private serialListener = (data: SerialData) => {
+    this.dispatchEvent("serialdata", data);
   };
 
   private flashing: boolean = false;
@@ -608,17 +609,21 @@ class MicrobitUSBConnectionImpl
     }
   }
 
-  serialWrite(data: string): Promise<void> {
+  serialWrite(data: string | Uint8Array): Promise<void> {
     assertConnected(this.device);
     const device = this.device;
+    // Encode before chunking so the chunks are limited in bytes, not in
+    // UTF-16 code units (which can be up to three bytes each).
+    const bytes =
+      typeof data === "string" ? new TextEncoder().encode(data) : data;
     return this.withEnrichedErrors(async () => {
       // WebUSB packets are 64 bytes with a two byte header.
       // https://github.com/microbit-foundation/python-editor-v3/issues/215
       const maxSerialWrite = 62;
       let start = 0;
-      while (start < data.length) {
-        const end = Math.min(start + maxSerialWrite, data.length);
-        const chunkData = data.slice(start, end);
+      while (start < bytes.length) {
+        const end = Math.min(start + maxSerialWrite, bytes.length);
+        const chunkData = bytes.subarray(start, end);
         await device.serial.write(chunkData);
         start = end;
       }
