@@ -68,8 +68,8 @@
     }
   },
   "scripts": {
-    "build:esm": "tsc -p tsconfig.build.json && echo '{\"type\": \"module\"}' > build/esm/package.json",
-    "build:cjs": "tsc -p tsconfig.cjs.json && echo '{\"type\": \"commonjs\"}' > build/cjs/package.json",
+    "build:esm": "tsc -p tsconfig.build.json && node scripts/write-module-type.mjs build/esm module",
+    "build:cjs": "tsc -p tsconfig.cjs.json && node scripts/write-module-type.mjs build/cjs commonjs",
     "build:lib": "npm run build:esm && npm run build:cjs",
     "build": "npm run build:lib",
     "docs": "typedoc",

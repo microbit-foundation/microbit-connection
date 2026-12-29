@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "scripts": {
-    "copy-hex": "mkdir -p public/hex-files && cp ../../hex-files/*.hex public/hex-files/",
+    "copy-hex": "node ../../scripts/copy-hex-files.mjs",
     "dev": "npm run copy-hex && vite",
     "build": "npm run copy-hex && vite build",
     "preview": "vite preview",

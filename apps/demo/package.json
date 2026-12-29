@@ -4,7 +4,7 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "copy-hex": "mkdir -p public/hex-files && cp ../../hex-files/*.hex public/hex-files/",
+    "copy-hex": "node ../../scripts/copy-hex-files.mjs",
     "dev": "npm run copy-hex && vite",
     "dev:apps": "npm run copy-hex && vite --host",
     "build": "npm run copy-hex && tsc -b && vite build",
