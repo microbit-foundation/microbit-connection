@@ -17,6 +17,7 @@ import {
   readDaplinkUniqueId,
   readMem32WithRetry,
 } from "./daplink.js";
+import { type SerialData } from "./serial-events.js";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -124,18 +125,25 @@ describe("DapLinkSerial", () => {
   });
 
   describe("read", () => {
-    it("returns decoded string when data is available", async () => {
-      const text = "Hi";
-      const encoded = new TextEncoder().encode(text);
-      const response = new DataView(new ArrayBuffer(64));
-      response.setUint8(0, DAPLINK_VENDOR_SERIAL_READ);
-      response.setUint8(1, encoded.length);
-      encoded.forEach((b, i) => response.setUint8(2 + i, b));
-      vi.mocked(dap.send).mockResolvedValueOnce(response);
+    it("returns the bytes when data is available", async () => {
+      vi.mocked(dap.send).mockResolvedValueOnce(
+        makeResponse(DAPLINK_VENDOR_SERIAL_READ, 2, [0x48, 0x69]),
+      );
 
       const result = await serial.read();
 
-      expect(result).toBe("Hi");
+      expect(result).toEqual(new Uint8Array([0x48, 0x69]));
+    });
+
+    it("returns bytes that are not valid UTF-8 unchanged", async () => {
+      const bytes = [0xff, 0x80, 0x00, 0xc3, 0x7f];
+      vi.mocked(dap.send).mockResolvedValueOnce(
+        makeResponse(DAPLINK_VENDOR_SERIAL_READ, bytes.length, bytes),
+      );
+
+      const result = await serial.read();
+
+      expect(result).toEqual(new Uint8Array(bytes));
     });
 
     it("returns undefined when no data", async () => {
@@ -150,21 +158,17 @@ describe("DapLinkSerial", () => {
   });
 
   describe("write", () => {
-    it("sends encoded string with length prefix", async () => {
+    it("sends the bytes with a length prefix", async () => {
       vi.mocked(dap.send).mockResolvedValueOnce(
         new DataView(new ArrayBuffer(64)),
       );
 
-      await serial.write("AB");
+      await serial.write(new Uint8Array([0x41, 0xff, 0x80]));
 
       expect(dap.send).toHaveBeenCalledWith(
         DAPLINK_VENDOR_SERIAL_WRITE,
-        expect.any(Uint8Array),
+        new Uint8Array([3, 0x41, 0xff, 0x80]),
       );
-      const payload = vi.mocked(dap.send).mock.calls[0][1]!;
-      expect(payload[0]).toBe(2); // length
-      expect(payload[1]).toBe(0x41); // 'A'
-      expect(payload[2]).toBe(0x42); // 'B'
     });
   });
 
@@ -213,9 +217,55 @@ describe("DapLinkSerial", () => {
         return Promise.resolve(makeResponse(0, 0));
       });
 
-      await serial.startPolling((data) => received.push(data), 0);
+      await serial.startPolling(({ data }) => received.push(data), 0);
 
       expect(received).toEqual(["A", "B"]);
+    });
+
+    /** Feed the given reads to startPolling, then stop it. */
+    function pollReads(reads: number[][]): Promise<SerialData[]> {
+      const received: SerialData[] = [];
+      let callCount = 0;
+      vi.mocked(dap.send).mockImplementation(() => {
+        const read = reads[callCount++];
+        if (read) {
+          return Promise.resolve(makeResponse(0, read.length, read));
+        }
+        serial.stopPolling();
+        return Promise.resolve(makeResponse(0, 0));
+      });
+      return serial
+        .startPolling((data) => received.push(data), 0)
+        .then(() => received);
+    }
+
+    it("passes on the raw bytes alongside the text", async () => {
+      // 0xff is not valid UTF-8, so it only survives in `bytes`.
+      const received = await pollReads([[0xff, 0x41, 0x80]]);
+
+      expect(received).toEqual([
+        { data: "�A�", bytes: new Uint8Array([0xff, 0x41, 0x80]) },
+      ]);
+    });
+
+    it("decodes a UTF-8 character split across two reads", async () => {
+      // "é" is 0xc3 0xa9.
+      const received = await pollReads([
+        [0x61, 0xc3],
+        [0xa9, 0x62],
+      ]);
+
+      expect(received).toEqual([
+        { data: "a", bytes: new Uint8Array([0x61, 0xc3]) },
+        { data: "éb", bytes: new Uint8Array([0xa9, 0x62]) },
+      ]);
+    });
+
+    it("does not carry a partial character into the next session", async () => {
+      await pollReads([[0xc3]]);
+      const received = await pollReads([[0x41]]);
+
+      expect(received.map(({ data }) => data)).toEqual(["A"]);
     });
   });
 });

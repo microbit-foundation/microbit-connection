@@ -28,6 +28,7 @@
 import { Logging } from "../logging.js";
 import { type ArmDebug } from "./arm-debug.js";
 import { type CmsisDap, DapError, DapTransferError } from "./cmsis-dap.js";
+import { type SerialData } from "./serial-events.js";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -78,33 +79,43 @@ export class DapLinkSerial {
     );
   }
 
-  async read(): Promise<string | undefined> {
+  /**
+   * Read the bytes waiting in DAPLink's UART buffer (at most 62 per read).
+   *
+   * @returns the bytes, or undefined if there were none.
+   */
+  async read(): Promise<Uint8Array | undefined> {
     const result = await this.dap.send(DAPLINK_VENDOR_SERIAL_READ);
     const length = result.getUint8(1);
     if (length === 0) return undefined;
 
-    const bytes = new Uint8Array(result.buffer, 2, length);
-    return new TextDecoder().decode(bytes);
+    return new Uint8Array(result.buffer, result.byteOffset + 2, length).slice();
   }
 
-  async write(data: string): Promise<void> {
-    const encoded = new TextEncoder().encode(data);
-    const payload = new Uint8Array(encoded.length + 1);
-    payload[0] = encoded.length;
-    payload.set(encoded, 1);
+  /**
+   * Write bytes to the target's UART. They must fit in one CMSIS-DAP packet
+   * (62 bytes); larger writes are chunked by the caller.
+   */
+  async write(data: Uint8Array): Promise<void> {
+    const payload = new Uint8Array(data.length + 1);
+    payload[0] = data.length;
+    payload.set(data, 1);
     await this.dap.send(DAPLINK_VENDOR_SERIAL_WRITE, payload);
   }
 
   async startPolling(
-    onData: (data: string) => void,
+    onData: (data: SerialData) => void,
     serialDelay = 100,
   ): Promise<void> {
     this.polling = true;
+    // One streaming decoder per polling session, so a UTF-8 sequence split
+    // across two reads decodes to its character rather than to U+FFFD.
+    const decoder = new TextDecoder();
     try {
       while (this.polling) {
-        const data = await this.read();
-        if (data !== undefined && this.polling) {
-          onData(data);
+        const bytes = await this.read();
+        if (bytes !== undefined && this.polling) {
+          onData({ data: decoder.decode(bytes, { stream: true }), bytes });
         }
         await new Promise((resolve) => setTimeout(resolve, serialDelay));
       }
