@@ -180,8 +180,6 @@ export async function dapLinkFlash(
       if (writeResult.getUint8(1) === DAPLINK_ERROR_SUCCESS_DONE) break;
     }
 
-    onProgress?.(1.0);
-
     const closeResult = await dap.send(DAPLINK_VENDOR_FLASH_CLOSE);
     if (closeResult.getUint8(1) !== DAPLINK_ERROR_SUCCESS) {
       throw new DapError(
@@ -190,6 +188,9 @@ export async function dapLinkFlash(
     }
 
     await dap.send(DAPLINK_VENDOR_FLASH_RESET);
+    // Report completion only after FLASH_CLOSE (which writes the last
+    // buffered data) has succeeded, so 1.0 means the flash really finished.
+    onProgress?.(1.0);
   } catch (error) {
     try {
       await dap.send(DAPLINK_VENDOR_FLASH_CLOSE);
